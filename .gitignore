@@ -1,0 +1,51 @@
+# Environment
+.env
+.env.local
+.env.*
+!.env.example
+credentials.json
+credentials.local.json
+credentials*.local.json
+state.json
+state.local.json
+state*.local.json
+gateway-accounts/
+accounts/
+*.sqlite
+*.db
+*.local.json
+balance-cache.json
+balance-dashboard/balance-cache.json
+*.key
+*.pem
+
+# IDE
+.vscode/
+.idea/
+.shard/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+
+# Debug logs (generated when DEBUG_MODE is enabled)
+debug_logs*/
+debug*.json
+*.log
+*.err.log
+*.out.log
+
+# Project-specific
+_notes/
+requests/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
