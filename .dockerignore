@@ -40,7 +40,17 @@ htmlcov
 .env.local
 .env.*.local
 credentials.json
+credentials.local.json
+credentials*.local.json
 state.json
+state.local.json
+state*.local.json
+gateway-accounts/
+accounts/
+*.local.json
+balance-cache*.json
+token-usage*.json
+data/
 
 # Documentation
 docs/

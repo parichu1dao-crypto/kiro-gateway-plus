@@ -52,6 +52,7 @@ from kiro.http_client import KiroHttpClient
 from kiro.utils import generate_conversation_id
 from kiro.config import WEB_SEARCH_ENABLED
 from kiro.mcp_tools import handle_native_web_search
+from kiro.usage_tracker import record_usage
 
 # Import debug_logger
 try:
@@ -375,6 +376,7 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
                         async def stream_wrapper():
                             streaming_error = None
                             client_disconnected = False
+                            final_usage = None
                             try:
                                 async def make_retry_request():
                                     return await http_client.request_with_retry(
@@ -391,6 +393,15 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
                                     request_messages=messages_for_tokenizer,
                                     request_tools=tools_for_tokenizer
                                 ):
+                                    if chunk.startswith("data:"):
+                                        data_str = chunk[len("data:"):].strip()
+                                        if data_str and data_str != "[DONE]":
+                                            try:
+                                                chunk_data = json.loads(data_str)
+                                                if "usage" in chunk_data:
+                                                    final_usage = chunk_data["usage"]
+                                            except Exception:
+                                                pass
                                     yield chunk
                             except GeneratorExit:
                                 client_disconnected = True
@@ -412,6 +423,12 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
                                     logger.info(f"HTTP 200 - POST /v1/chat/completions (streaming) - client disconnected")
                                 else:
                                     logger.info(f"HTTP 200 - POST /v1/chat/completions (streaming) - completed")
+                                    record_usage(
+                                        model=request_data.model,
+                                        account_id=account.id,
+                                        usage=final_usage,
+                                        stream=True,
+                                    )
                                 if debug_logger:
                                     if streaming_error:
                                         debug_logger.flush_on_error(500, str(streaming_error))
@@ -434,6 +451,12 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
                         
                         await http_client.close()
                         logger.info(f"HTTP 200 - POST /v1/chat/completions (non-streaming) - completed")
+                        record_usage(
+                            model=request_data.model,
+                            account_id=account.id,
+                            usage=openai_response.get("usage", {}),
+                            stream=False,
+                        )
                         
                         if debug_logger:
                             debug_logger.discard_buffers()
@@ -672,6 +695,7 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
             async def stream_wrapper():
                 streaming_error = None
                 client_disconnected = False
+                final_usage = None
                 try:
                     # Create retry request function for retries
                     async def make_retry_request():
@@ -690,6 +714,15 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
                         request_messages=messages_for_tokenizer,
                         request_tools=tools_for_tokenizer
                     ):
+                        if chunk.startswith("data:"):
+                            data_str = chunk[len("data:"):].strip()
+                            if data_str and data_str != "[DONE]":
+                                try:
+                                    chunk_data = json.loads(data_str)
+                                    if "usage" in chunk_data:
+                                        final_usage = chunk_data["usage"]
+                                except Exception:
+                                    pass
                         yield chunk
                 except GeneratorExit:
                     # Client disconnected - this is normal
@@ -715,6 +748,12 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
                         logger.info(f"HTTP 200 - POST /v1/chat/completions (streaming) - client disconnected")
                     else:
                         logger.info(f"HTTP 200 - POST /v1/chat/completions (streaming) - completed")
+                        record_usage(
+                            model=request_data.model,
+                            account_id=getattr(account, "id", None),
+                            usage=final_usage,
+                            stream=True,
+                        )
                     # Write debug logs AFTER streaming completes
                     if debug_logger:
                         if streaming_error:
@@ -741,6 +780,12 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
             
             # Log access log for non-streaming success
             logger.info(f"HTTP 200 - POST /v1/chat/completions (non-streaming) - completed")
+            record_usage(
+                model=request_data.model,
+                account_id=getattr(account, "id", None),
+                usage=openai_response.get("usage", {}),
+                stream=False,
+            )
             
             # Write debug logs after non-streaming request completes
             if debug_logger:

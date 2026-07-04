@@ -1,5 +1,9 @@
 # Balance Dashboard / 额度后台
 
+> Deprecated / 已过时：the quota dashboard is now integrated into the main gateway at `/dashboard` on the gateway port, for example `http://127.0.0.1:9011/dashboard`. This folder is kept only as a legacy reference.
+>
+> 已过时：额度后台现在已经集成到主网关的 `/dashboard`，例如 `http://127.0.0.1:9011/dashboard`。本目录仅作为旧版参考保留。
+
 This is a small local web dashboard for account quota visibility.
 
 这是一个本地网页额度后台，用于查看账号额度。
@@ -42,4 +46,3 @@ python .\server.py
 Do not commit `balance-cache.json`; it may contain account emails and usage information.
 
 不要提交 `balance-cache.json`，它可能包含账号邮箱和使用量信息。
-

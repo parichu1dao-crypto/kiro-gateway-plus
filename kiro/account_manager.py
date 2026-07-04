@@ -57,7 +57,8 @@ from kiro.config import (
     ACCOUNT_PROBABILISTIC_RETRY_CHANCE,
     ACCOUNT_CACHE_TTL,
     STATE_SAVE_INTERVAL_SECONDS,
-    BALANCE_PRIORITY_ENABLED,
+    ACCOUNT_ROUTING_STRATEGY,
+    ACCOUNT_FIXED_ID,
     BALANCE_CACHE_FILE,
     FALLBACK_MODELS,
 )
@@ -184,6 +185,8 @@ class AccountManager:
         self._dirty = False
         self._credentials_config: List[Dict] = []
         self._current_account_index: int = 0  # GLOBAL round-robin index for all models
+        self._routing_strategy: str = self._normalize_routing_strategy(ACCOUNT_ROUTING_STRATEGY)
+        self._fixed_account_id: str = ACCOUNT_FIXED_ID
         self._balance_cache_mtime: float = 0.0
         self._balance_cache_by_email: Dict[str, Dict] = {}
     
@@ -318,6 +321,10 @@ class AccountManager:
                 state_data = json.load(f)
             # Restore global current_account_index
             self._current_account_index = state_data.get("current_account_index", 0)
+            self._routing_strategy = self._normalize_routing_strategy(
+                state_data.get("routing_strategy") or self._routing_strategy
+            )
+            self._fixed_account_id = state_data.get("fixed_account_id") or self._fixed_account_id
             
             # Restore model_to_accounts mapping (without next_index)
             for model, data in state_data.get("model_to_accounts", {}).items():
@@ -353,6 +360,8 @@ class AccountManager:
         """
         state_data = {
             "current_account_index": self._current_account_index,
+            "routing_strategy": self._routing_strategy,
+            "fixed_account_id": self._fixed_account_id,
             "accounts": {
                 account_id: {
                     "failures": account.failures,
@@ -409,7 +418,7 @@ class AccountManager:
         Infer account email from the credential filename.
 
         Imported files are named like:
-        01_example_at_example.com.json
+        01_user_example_at_example.com.json
         """
         try:
             name = Path(account_id).name
@@ -429,7 +438,7 @@ class AccountManager:
         This is intentionally local-file only; account selection must never wait
         on quota network requests.
         """
-        if not BALANCE_PRIORITY_ENABLED:
+        if self._routing_strategy != "high_balance":
             return
 
         cache_path = Path(BALANCE_CACHE_FILE)
@@ -452,7 +461,6 @@ class AccountManager:
 
             self._balance_cache_by_email = by_email
             self._balance_cache_mtime = mtime
-            self._current_account_index = 0
             logger.info(f"Loaded balance cache for {len(by_email)} account(s): {BALANCE_CACHE_FILE}")
         except Exception as e:
             logger.warning(f"Failed to load balance cache {BALANCE_CACHE_FILE}: {e}")
@@ -474,6 +482,48 @@ class AccountManager:
         if not self._balance_cache_by_email:
             return account_ids
         return sorted(account_ids, key=self._balance_rank)
+
+    def _normalize_routing_strategy(self, strategy: str) -> str:
+        supported = {"round_robin", "high_balance", "random_round_robin", "fixed"}
+        return strategy if strategy in supported else "round_robin"
+
+    def get_routing_config(self) -> Dict[str, str]:
+        return {
+            "strategy": self._routing_strategy,
+            "fixedAccountId": self._fixed_account_id,
+        }
+
+    async def set_routing_config(self, strategy: str, fixed_account_id: str = "") -> Dict[str, str]:
+        async with self._lock:
+            normalized = self._normalize_routing_strategy(strategy)
+            if normalized == "fixed" and fixed_account_id and fixed_account_id not in self._accounts:
+                raise ValueError("fixed_account_id does not match any loaded account")
+            self._routing_strategy = normalized
+            self._fixed_account_id = fixed_account_id
+            self._current_account_index = 0
+            self._dirty = True
+            await self._save_state()
+            self._dirty = False
+            return self.get_routing_config()
+
+    def _candidate_account_ids(self) -> List[str]:
+        account_ids = list(self._accounts.keys())
+        if self._routing_strategy == "fixed":
+            return [self._fixed_account_id] if self._fixed_account_id in self._accounts else []
+        if self._routing_strategy == "high_balance":
+            return self._order_accounts_by_balance(account_ids)
+        if self._routing_strategy == "random_round_robin":
+            randomized = account_ids[:]
+            random.shuffle(randomized)
+            return randomized
+        return account_ids
+
+    def _next_index_after_selection(self, selected_index: int, account_count: int) -> int:
+        if account_count <= 0:
+            return 0
+        if self._routing_strategy in {"high_balance", "fixed", "random_round_robin"}:
+            return self._current_account_index
+        return (selected_index + 1) % account_count
     
     async def _initialize_account(self, account_id: str) -> bool:
         """
@@ -724,14 +774,17 @@ class AccountManager:
                 # Always return single account (ignore cooldown/failures)
                 return account
             
-            # Multi-account logic: GLOBAL round-robin
+            # Multi-account logic: selected routing strategy + Circuit Breaker.
             normalized_model = normalize_model_name(model)
-            
-            # ALWAYS iterate over ALL accounts, ordered by cached quota when available.
-            all_account_ids = self._order_accounts_by_balance(list(self._accounts.keys()))
 
-            # ALWAYS start from GLOBAL index (one next account for ALL models)
-            start_index = self._current_account_index
+            all_account_ids = self._candidate_account_ids()
+            if not all_account_ids:
+                return None
+
+            if self._routing_strategy == "round_robin":
+                start_index = self._current_account_index % len(all_account_ids)
+            else:
+                start_index = 0
             
             for i in range(len(all_account_ids)):
                 current_index = (start_index + i) % len(all_account_ids)
@@ -784,7 +837,7 @@ class AccountManager:
                     continue
                 
                 # Account is suitable!
-                self._current_account_index = (current_index + 1) % len(all_account_ids)
+                self._current_account_index = self._next_index_after_selection(current_index, len(all_account_ids))
                 self._dirty = True
                 return account
             
@@ -857,8 +910,8 @@ class AccountManager:
             account.stats.failed_requests += 1
             self._dirty = True
             
-            # GLOBAL ROUND-ROBIN: Do NOT rewind _current_account_index on failure.
-            # Failover happens through exclude_accounts in get_next_account()
+            # Do not rewind _current_account_index on failure. Failover happens through
+            # exclude_accounts in get_next_account().
     
     def get_first_account(self) -> Account:
         """

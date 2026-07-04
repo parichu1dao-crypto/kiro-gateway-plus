@@ -15,7 +15,10 @@ accounts/
 *.db
 *.local.json
 balance-cache.json
+balance-cache*.json
+token-usage*.json
 balance-dashboard/balance-cache.json
+data/
 *.key
 *.pem
 
