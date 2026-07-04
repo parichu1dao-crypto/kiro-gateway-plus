@@ -156,19 +156,19 @@ class TestAccountSystemFullFlow:
         print("✓ Full failover flow completed successfully")
     
     @pytest.mark.asyncio
-    async def test_sticky_behavior_success_updates_index(
+    async def test_round_robin_selection_updates_index(
         self,
         tmp_path,
         temp_account_credentials_files,
         mock_list_models_response
     ):
         """
-        Test 138: Sticky behavior обновляет global index
+        Test 138: Round-robin selection updates global index
         
-        What it does: Verifies global current_account_index is updated on success
-        Purpose: Ensure sticky behavior works across all models
+        What it does: Verifies global current_account_index advances on selection
+        Purpose: Ensure requests rotate instead of sticking to one account
         """
-        print("\n=== Test 138: Sticky behavior updates global index ===")
+        print("\n=== Test 138: Round-robin selection updates global index ===")
         
         # Arrange
         creds_file = tmp_path / "credentials.json"
@@ -204,14 +204,18 @@ class TestAccountSystemFullFlow:
         print(f"Initial global index: {manager._current_account_index}")
         assert manager._current_account_index == 0
         
-        # Act: Report success on second account
-        account2_id = list(manager._accounts.keys())[1]
-        await manager.report_success(account2_id, "claude-opus-4.5")
+        # Act: Select the first account. Current behavior advances the pointer
+        # on selection; reporting success should not rewrite it back.
+        selected = await manager.get_next_account("claude-opus-4.5")
+        assert selected is not None
+        assert selected.id == list(manager._accounts.keys())[0]
         
-        # Assert: Global index updated to 1
+        # Assert: Global index advanced to the next account.
         print(f"Updated global index: {manager._current_account_index}")
         assert manager._current_account_index == 1
-        print("✓ Global index was updated on success")
+        await manager.report_success(selected.id, "claude-opus-4.5")
+        assert manager._current_account_index == 1
+        print("✓ Global index advances on round-robin selection")
     
     @pytest.mark.asyncio
     async def test_circuit_breaker_blocks_broken_account(
