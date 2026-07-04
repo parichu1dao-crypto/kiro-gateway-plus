@@ -183,9 +183,9 @@ The dashboard settings panel can update paths, keys, proxy URL, refresh time, an
 
 操作台的设置面板可以修改路径、Key、代理、刷新时间和模型检测超时。大多数设置需要重启 `9011` 后完全生效；账号服务相关配置需要重启 `8990`。
 
-When `VPN_PROXY_URL` is set, upstream keep-alive is disabled by default (`KIRO_UPSTREAM_KEEPALIVE=auto`) to avoid stale proxy connections that can make requests slower over time.
+When `VPN_PROXY_URL` is set, upstream keep-alive is disabled by default (`KIRO_UPSTREAM_KEEPALIVE=auto`) and non-streaming upstream collection has a hard timeout (`KIRO_UPSTREAM_REQUEST_TIMEOUT_SECONDS=180`) to avoid stale or stuck proxy streams that can make requests slower over time.
 
-当配置了 `VPN_PROXY_URL` 时，默认会关闭上游 keep-alive（`KIRO_UPSTREAM_KEEPALIVE=auto`），避免代理旧连接逐渐卡住，导致越用越慢。
+当配置了 `VPN_PROXY_URL` 时，默认会关闭上游 keep-alive（`KIRO_UPSTREAM_KEEPALIVE=auto`），并给非流式请求的上游收集过程设置硬超时（`KIRO_UPSTREAM_REQUEST_TIMEOUT_SECONDS=180`），避免代理旧连接或卡住的上游流逐渐堆积，导致越用越慢。
 
 ## Quick Start / 快速开始
 
@@ -217,6 +217,8 @@ KIRO_BALANCE_CACHE_TTL_SECONDS="1800"
 KIRO_USAGE_LEDGER_FILE="token-usage.local.json"
 KIRO_USAGE_LEDGER_MAX_RECORDS="2000"
 KIRO_MODEL_TEST_TIMEOUT_SECONDS="45"
+KIRO_UPSTREAM_KEEPALIVE="auto"
+KIRO_UPSTREAM_REQUEST_TIMEOUT_SECONDS="180"
 ```
 
 Start the gateway:

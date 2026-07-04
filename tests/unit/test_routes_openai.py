@@ -935,18 +935,20 @@ class TestHTTPClientSelection:
             "Streaming should use per-request client"
         print("✅ Streaming correctly uses per-request client")
     
+    @patch('kiro.routes_openai.VPN_PROXY_URL', 'http://127.0.0.1:7890')
+    @patch('kiro.routes_openai.KIRO_UPSTREAM_KEEPALIVE', 'auto')
     @patch('kiro.routes_openai.KiroHttpClient')
-    def test_non_streaming_uses_shared_client(
+    def test_non_streaming_uses_per_request_client_with_proxy(
         self,
         mock_kiro_http_client_class,
         test_client,
         valid_proxy_api_key
     ):
         """
-        What it does: Verifies non-streaming requests use shared HTTP client.
-        Purpose: Ensure connection pooling for non-streaming requests.
+        What it does: Verifies proxy non-streaming requests use per-request HTTP client.
+        Purpose: Avoid stale long-lived proxy connections that can slow the gateway over time.
         """
-        print("\n--- Test: Non-streaming uses shared client ---")
+        print("\n--- Test: Non-streaming uses per-request client with proxy ---")
         
         # Setup mock
         mock_client_instance = AsyncMock()
@@ -970,12 +972,12 @@ class TestHTTPClientSelection:
         except Exception:
             pass
         
-        print("Checking: KiroHttpClient(shared_client=app.state.http_client)...")
+        print("Checking: KiroHttpClient(shared_client=None)...")
         assert mock_kiro_http_client_class.called
         call_args = mock_kiro_http_client_class.call_args
         print(f"Call args: {call_args}")
-        assert call_args[1]['shared_client'] is not None, \
-            "Non-streaming should use shared client"
+        assert call_args[1]['shared_client'] is None, \
+            "Proxy non-streaming should use per-request client"
         print("✅ Non-streaming correctly uses shared client")
 
 

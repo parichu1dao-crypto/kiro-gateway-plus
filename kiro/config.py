@@ -128,6 +128,15 @@ VPN_PROXY_URL: str = os.getenv("VPN_PROXY_URL", "")
 # false: close upstream connections after each request
 KIRO_UPSTREAM_KEEPALIVE: str = os.getenv("KIRO_UPSTREAM_KEEPALIVE", "auto").lower()
 
+# Hard timeout for one upstream generation request in non-streaming client mode.
+# Kiro returns a streaming response internally even when the client asks for a
+# non-streaming OpenAI/Anthropic response, so a stuck upstream stream can
+# otherwise keep a gateway worker busy for minutes and make the process feel
+# slower over time.
+KIRO_UPSTREAM_REQUEST_TIMEOUT_SECONDS: float = float(
+    os.getenv("KIRO_UPSTREAM_REQUEST_TIMEOUT_SECONDS", "180")
+)
+
 # ==================================================================================================
 # Kiro API Credentials
 # ==================================================================================================

@@ -26,6 +26,7 @@ Contains all API endpoints:
 - /v1/chat/completions: Chat completions
 """
 
+import asyncio
 import json
 from datetime import datetime, timezone
 
@@ -37,6 +38,9 @@ from loguru import logger
 from kiro.config import (
     PROXY_API_KEY,
     APP_VERSION,
+    KIRO_UPSTREAM_KEEPALIVE,
+    KIRO_UPSTREAM_REQUEST_TIMEOUT_SECONDS,
+    VPN_PROXY_URL,
 )
 from kiro.models_openai import (
     OpenAIModel,
@@ -88,6 +92,31 @@ async def verify_api_key(auth_header: str = Security(api_key_header)) -> bool:
 
 # --- Router ---
 router = APIRouter()
+
+
+def _should_use_per_request_upstream_client(request_data: ChatCompletionRequest) -> bool:
+    """Choose isolated upstream clients when long-lived proxy connections are risky."""
+    if request_data.stream:
+        return True
+    if KIRO_UPSTREAM_KEEPALIVE in {"0", "false", "no", "off"}:
+        return True
+    return KIRO_UPSTREAM_KEEPALIVE == "auto" and bool(VPN_PROXY_URL)
+
+
+async def _await_upstream(coro, operation: str):
+    try:
+        return await asyncio.wait_for(
+            coro,
+            timeout=KIRO_UPSTREAM_REQUEST_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                f"Kiro upstream {operation} timed out after "
+                f"{KIRO_UPSTREAM_REQUEST_TIMEOUT_SECONDS:g}s"
+            ),
+        ) from exc
 
 
 @router.get("/")
@@ -348,7 +377,7 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
             url = f"{auth_manager.api_host}/generateAssistantResponse"
             logger.debug(f"Kiro API URL: {url} (account: {account.id})")
             
-            if request_data.stream:
+            if _should_use_per_request_upstream_client(request_data):
                 http_client = KiroHttpClient(auth_manager, shared_client=None)
             else:
                 shared_client = request.app.state.http_client
@@ -356,11 +385,14 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
             
             try:
                 # Make request to Kiro API
-                response = await http_client.request_with_retry(
-                    "POST",
-                    url,
-                    kiro_payload,
-                    stream=True
+                response = await _await_upstream(
+                    http_client.request_with_retry(
+                        "POST",
+                        url,
+                        kiro_payload,
+                        stream=True
+                    ),
+                    "request",
                 )
                 
                 if response.status_code == 200:
@@ -439,14 +471,17 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
                     
                     else:
                         # Non-streaming mode
-                        openai_response = await collect_stream_response(
-                            http_client.client,
-                            response,
-                            request_data.model,
-                            model_cache,
-                            auth_manager,
-                            request_messages=messages_for_tokenizer,
-                            request_tools=tools_for_tokenizer
+                        openai_response = await _await_upstream(
+                            collect_stream_response(
+                                http_client.client,
+                                response,
+                                request_data.model,
+                                model_cache,
+                                auth_manager,
+                                request_messages=messages_for_tokenizer,
+                                request_tools=tools_for_tokenizer
+                            ),
+                            "response collection",
                         )
                         
                         await http_client.close()
@@ -623,23 +658,25 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
     url = f"{auth_manager.api_host}/generateAssistantResponse"
     logger.debug(f"Kiro API URL: {url}")
     
-    if request_data.stream:
-        # Streaming mode: per-request client prevents orphaned connections
-        # when network interface changes (VPN disconnect/reconnect)
+    if _should_use_per_request_upstream_client(request_data):
+        # Per-request clients avoid stale long-lived proxy connections.
         http_client = KiroHttpClient(auth_manager, shared_client=None)
     else:
-        # Non-streaming mode: shared client for efficient connection reuse
+        # Direct non-streaming mode can still use the shared client efficiently.
         shared_client = request.app.state.http_client
         http_client = KiroHttpClient(auth_manager, shared_client=shared_client)
     try:
         # Make request to Kiro API (for both streaming and non-streaming modes)
         # Important: we wait for Kiro response BEFORE returning StreamingResponse,
         # so that 200 OK means Kiro accepted the request and started responding
-        response = await http_client.request_with_retry(
-            "POST",
-            url,
-            kiro_payload,
-            stream=True
+        response = await _await_upstream(
+            http_client.request_with_retry(
+                "POST",
+                url,
+                kiro_payload,
+                stream=True
+            ),
+            "request",
         )
         
         if response.status_code != 200:
@@ -766,14 +803,17 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
         else:
             
             # Non-streaming mode - collect entire response
-            openai_response = await collect_stream_response(
-                http_client.client,
-                response,
-                request_data.model,
-                model_cache,
-                auth_manager,
-                request_messages=messages_for_tokenizer,
-                request_tools=tools_for_tokenizer
+            openai_response = await _await_upstream(
+                collect_stream_response(
+                    http_client.client,
+                    response,
+                    request_data.model,
+                    model_cache,
+                    auth_manager,
+                    request_messages=messages_for_tokenizer,
+                    request_tools=tools_for_tokenizer
+                ),
+                "response collection",
             )
             
             await http_client.close()
