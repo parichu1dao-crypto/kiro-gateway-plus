@@ -176,3 +176,65 @@ def get_usage_summary(limit: int = 50) -> dict[str, Any]:
         "byAccount": sorted(by_account.values(), key=lambda row: row["totalTokens"], reverse=True)[:20],
         "recent": recent,
     }
+
+
+def _account_keys(record: dict[str, Any]) -> set[str]:
+    keys: set[str] = set()
+    account_id = record.get("accountId")
+    account_email = record.get("accountEmail") or _account_email(str(account_id) if account_id else None)
+    if account_email:
+        keys.add(str(account_email).strip().lower())
+    if account_id:
+        text = str(account_id).strip()
+        if text:
+            keys.add(text)
+            keys.add(Path(text).name)
+    return keys
+
+
+def get_account_usage_counts() -> dict[str, dict[str, Any]]:
+    """
+    Return request counts indexed by account email, account id, and filename.
+
+    The dashboard receives accounts from the 8990 account service, while request
+    usage is recorded by this gateway. Indexing the same aggregate by multiple
+    stable keys lets the dashboard merge both views without depending on one
+    service's internal numeric id.
+    """
+    with _LOCK:
+        payload = _read_payload_unlocked()
+    records = payload.get("records", [])
+    if not isinstance(records, list):
+        return {}
+
+    aggregates: dict[str, dict[str, Any]] = {}
+    for record in records:
+        keys = _account_keys(record)
+        if not keys:
+            continue
+        failed = record.get("status") != "ok"
+        timestamp_epoch = float(record.get("timestampEpoch") or 0)
+        timestamp = record.get("timestamp")
+        primary = next(iter(keys))
+        aggregate = aggregates.setdefault(
+            primary,
+            {
+                "successCount": 0,
+                "failureCount": 0,
+                "requestCount": 0,
+                "lastUsedAt": None,
+                "lastUsedAtEpoch": 0.0,
+            },
+        )
+        aggregate["requestCount"] += 1
+        if failed:
+            aggregate["failureCount"] += 1
+        else:
+            aggregate["successCount"] += 1
+        if timestamp_epoch >= float(aggregate.get("lastUsedAtEpoch") or 0):
+            aggregate["lastUsedAtEpoch"] = timestamp_epoch
+            aggregate["lastUsedAt"] = timestamp
+
+        for key in keys:
+            aggregates[key] = aggregate
+    return aggregates

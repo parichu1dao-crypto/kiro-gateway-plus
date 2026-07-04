@@ -122,3 +122,46 @@ def test_dashboard_routing_update_reaches_account_manager():
     assert response.status_code == 200
     assert response.json() == {"strategy": "high_balance", "fixedAccountId": "account-1"}
     assert manager.calls == [("high_balance", "account-1")]
+
+
+def test_dashboard_accounts_merges_gateway_usage_counts(monkeypatch):
+    client = _dashboard_client()
+    monkeypatch.setattr(
+        dashboard_module,
+        "_kiro_get",
+        lambda path: {
+            "total": 1,
+            "available": 1,
+            "currentId": 1,
+            "credentials": [
+                {
+                    "id": 1,
+                    "email": "User_Example@Example.com",
+                    "successCount": 0,
+                    "failureCount": 0,
+                    "refreshFailureCount": 0,
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        dashboard_module,
+        "get_account_usage_counts",
+        lambda: {
+            "user_example@example.com": {
+                "successCount": 4,
+                "failureCount": 1,
+                "requestCount": 5,
+                "lastUsedAt": "2026-07-04T00:00:00+00:00",
+            }
+        },
+    )
+
+    response = client.get("/dashboard/api/accounts")
+
+    assert response.status_code == 200
+    account = response.json()["credentials"][0]
+    assert account["successCount"] == 4
+    assert account["gatewaySuccessCount"] == 4
+    assert account["gatewayFailureCount"] == 1
+    assert account["gatewayRequestCount"] == 5

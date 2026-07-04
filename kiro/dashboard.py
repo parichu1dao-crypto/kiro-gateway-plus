@@ -22,7 +22,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 
 from kiro.config import PROXY_API_KEY
-from kiro.usage_tracker import get_usage_summary
+from kiro.usage_tracker import get_account_usage_counts, get_usage_summary
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -1411,6 +1411,38 @@ def _json(payload: dict[str, Any], status_code: int = 200) -> Response:
     )
 
 
+def _merge_usage_counts_into_accounts(payload: dict[str, Any]) -> dict[str, Any]:
+    credentials = payload.get("credentials")
+    if not isinstance(credentials, list):
+        return payload
+
+    usage_counts = get_account_usage_counts()
+    if not usage_counts:
+        return payload
+
+    for account in credentials:
+        if not isinstance(account, dict):
+            continue
+        keys = [
+            str(account.get("email") or "").strip().lower(),
+            str(account.get("id") or "").strip(),
+        ]
+        usage = next((usage_counts[key] for key in keys if key and key in usage_counts), None)
+        if not usage:
+            continue
+
+        account["gatewaySuccessCount"] = int(usage.get("successCount") or 0)
+        account["gatewayFailureCount"] = int(usage.get("failureCount") or 0)
+        account["gatewayRequestCount"] = int(usage.get("requestCount") or 0)
+        account["successCount"] = max(
+            int(account.get("successCount") or 0),
+            int(usage.get("successCount") or 0),
+        )
+        if usage.get("lastUsedAt") and not account.get("lastUsedAt"):
+            account["lastUsedAt"] = usage.get("lastUsedAt")
+    return payload
+
+
 def _test_model_once(base_url: str, model: str, timeout: int) -> dict[str, Any]:
     started = time.time()
     payload = {
@@ -1489,6 +1521,7 @@ def dashboard_accounts(request: Request) -> Response:
     _require_dashboard_access(request)
     try:
         payload = _kiro_get("/api/admin/credentials")
+        payload = _merge_usage_counts_into_accounts(payload)
         return Response(
             content=json.dumps(payload, ensure_ascii=False),
             media_type="application/json; charset=utf-8",
