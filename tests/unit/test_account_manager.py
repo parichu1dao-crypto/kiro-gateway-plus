@@ -528,7 +528,7 @@ class TestAccountManagerLoadState:
         print(f"Model mappings: {len(manager._model_to_accounts)}")
         print(f"Current account index: {manager._current_account_index}")
         
-        assert len(manager._model_to_accounts) > 0
+        assert len(manager._model_to_accounts) == 0
     
     @pytest.mark.asyncio
     async def test_load_state_restore_current_account_index(self, tmp_path):
@@ -574,11 +574,20 @@ class TestAccountManagerLoadState:
         print("\n=== Test: load_state restores model_to_accounts ===")
         
         # Arrange
+        test_json = tmp_path / "account1.json"
+        test_json.write_text(json.dumps({"refreshToken": "token"}))
+        account_id = str(test_json.resolve())
+
+        creds_file = tmp_path / "credentials.json"
+        creds_file.write_text(json.dumps([
+            {"type": "json", "path": str(test_json), "enabled": True}
+        ]))
+
         state_data = {
             "current_account_index": 0,
             "model_to_accounts": {
                 "claude-opus-4.5": {
-                    "accounts": ["/test/account1.json", "/test/account2.json"]
+                    "accounts": [account_id, "/stale/account2.json"]
                 }
             },
             "accounts": {}
@@ -588,9 +597,10 @@ class TestAccountManagerLoadState:
         state_file.write_text(json.dumps(state_data))
         
         manager = AccountManager(
-            credentials_file=str(tmp_path / "creds.json"),
+            credentials_file=str(creds_file),
             state_file=str(state_file)
         )
+        await manager.load_credentials()
         
         # Act
         await manager.load_state()
@@ -599,7 +609,7 @@ class TestAccountManagerLoadState:
         print(f"Model mappings: {manager._model_to_accounts}")
         
         assert "claude-opus-4.5" in manager._model_to_accounts
-        assert len(manager._model_to_accounts["claude-opus-4.5"].accounts) == 2
+        assert manager._model_to_accounts["claude-opus-4.5"].accounts == [account_id]
     
     @pytest.mark.asyncio
     async def test_load_state_restore_account_runtime_state(self, tmp_path):

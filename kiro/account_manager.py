@@ -326,10 +326,20 @@ class AccountManager:
             )
             self._fixed_account_id = state_data.get("fixed_account_id") or self._fixed_account_id
             
-            # Restore model_to_accounts mapping (without next_index)
+            # Restore model_to_accounts mapping (without next_index), but discard
+            # account ids that are no longer loaded from the current credentials
+            # config. This prevents old workspace paths from accumulating in
+            # state.local.json after a project move or account folder migration.
             for model, data in state_data.get("model_to_accounts", {}).items():
+                accounts = [
+                    account_id
+                    for account_id in data.get("accounts", [])
+                    if account_id in self._accounts
+                ]
+                if not accounts:
+                    continue
                 self._model_to_accounts[model] = ModelAccountList(
-                    accounts=data.get("accounts", [])
+                    accounts=accounts
                 )
             
             # Restore account runtime state
@@ -348,6 +358,7 @@ class AccountManager:
                     )
             
             logger.info(f"Loaded state: {len(self._model_to_accounts)} model mappings, {len(self._accounts)} accounts")
+            self._dirty = True
         
         except Exception as e:
             logger.error(f"Failed to load state: {e}")
@@ -377,7 +388,11 @@ class AccountManager:
             },
             "model_to_accounts": {
                 model: {
-                    "accounts": mal.accounts
+                    "accounts": [
+                        account_id
+                        for account_id in mal.accounts
+                        if account_id in self._accounts
+                    ]
                 }
                 for model, mal in self._model_to_accounts.items()
             }
