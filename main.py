@@ -75,6 +75,7 @@ from kiro.config import (
     HIDDEN_FROM_LIST,
     FALLBACK_MODELS,
     VPN_PROXY_URL,
+    KIRO_UPSTREAM_KEEPALIVE,
     ACCOUNT_SYSTEM,
     ACCOUNTS_CONFIG_FILE,
     ACCOUNTS_STATE_FILE,
@@ -334,13 +335,20 @@ async def lifespan(app: FastAPI):
     """
     logger.info("Starting application... Creating state managers.")
     
-    # Create shared HTTP client with connection pooling
-    # This reduces memory usage and enables connection reuse across requests
-    # Limits: max 100 total connections, max 20 keep-alive connections
+    keepalive_enabled = (
+        KIRO_UPSTREAM_KEEPALIVE in {"1", "true", "yes", "on"}
+        or (KIRO_UPSTREAM_KEEPALIVE == "auto" and not VPN_PROXY_URL)
+    )
+    max_keepalive_connections = 20 if keepalive_enabled else 0
+    keepalive_expiry = 30.0 if keepalive_enabled else 0.0
+
+    # Create shared HTTP client with bounded pooling. When traffic goes through
+    # a local VPN/proxy, disable upstream keep-alive by default to avoid stale
+    # half-dead connections accumulating until a gateway restart.
     limits = httpx.Limits(
         max_connections=100,
-        max_keepalive_connections=20,
-        keepalive_expiry=30.0  # Close idle connections after 30 seconds
+        max_keepalive_connections=max_keepalive_connections,
+        keepalive_expiry=keepalive_expiry,
     )
     # Timeout configuration for streaming (long read timeout for model "thinking")
     timeout = httpx.Timeout(
@@ -354,7 +362,10 @@ async def lifespan(app: FastAPI):
         timeout=timeout,
         follow_redirects=True
     )
-    logger.info("Shared HTTP client created with connection pooling")
+    logger.info(
+        "Shared HTTP client created "
+        f"(upstream_keepalive={keepalive_enabled}, max_keepalive={max_keepalive_connections})"
+    )
     
     # ==============================================================================
     # Legacy Fallback: .env → credentials.json

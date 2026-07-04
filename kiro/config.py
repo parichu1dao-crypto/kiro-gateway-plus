@@ -120,6 +120,14 @@ PROXY_API_KEY: str = os.getenv("PROXY_API_KEY", "my-super-secret-password-123")
 #   VPN_PROXY_URL=192.168.1.100:8080  (defaults to http://)
 VPN_PROXY_URL: str = os.getenv("VPN_PROXY_URL", "")
 
+# Upstream keep-alive behavior for Kiro API requests.
+# In VPN/proxy setups, stale keep-alive connections can become half-dead and
+# make the gateway feel slower over time until the process is restarted.
+# auto: disable keep-alive when VPN_PROXY_URL is set, enable otherwise
+# true: always keep upstream connections alive
+# false: close upstream connections after each request
+KIRO_UPSTREAM_KEEPALIVE: str = os.getenv("KIRO_UPSTREAM_KEEPALIVE", "auto").lower()
+
 # ==================================================================================================
 # Kiro API Credentials
 # ==================================================================================================

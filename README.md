@@ -183,6 +183,10 @@ The dashboard settings panel can update paths, keys, proxy URL, refresh time, an
 
 操作台的设置面板可以修改路径、Key、代理、刷新时间和模型检测超时。大多数设置需要重启 `9011` 后完全生效；账号服务相关配置需要重启 `8990`。
 
+When `VPN_PROXY_URL` is set, upstream keep-alive is disabled by default (`KIRO_UPSTREAM_KEEPALIVE=auto`) to avoid stale proxy connections that can make requests slower over time.
+
+当配置了 `VPN_PROXY_URL` 时，默认会关闭上游 keep-alive（`KIRO_UPSTREAM_KEEPALIVE=auto`），避免代理旧连接逐渐卡住，导致越用越慢。
+
 ## Quick Start / 快速开始
 
 Install dependencies:
