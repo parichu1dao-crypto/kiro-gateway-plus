@@ -148,9 +148,11 @@ class TestAccountSystemFullFlow:
         await manager.report_success(account2_id, "claude-opus-4.5")
         print(f"Account 2 succeeded: failures={manager._accounts[account2_id].failures}")
         
-        # 4. Verify sticky behavior - should prefer account2 now
-        next_account_again = await manager.get_next_account("claude-opus-4.5")
-        print(f"Next account (sticky): {next_account_again.id if next_account_again else None}")
+        # 4. Verify failover stays on account2 while account1 is cooling down.
+        # Disable probabilistic retry again so the test is deterministic.
+        with patch('random.random', return_value=0.5):  # > 0.1 = no probabilistic retry
+            next_account_again = await manager.get_next_account("claude-opus-4.5")
+        print(f"Next account (cooldown): {next_account_again.id if next_account_again else None}")
         assert next_account_again.id == account2_id
         
         print("✓ Full failover flow completed successfully")
