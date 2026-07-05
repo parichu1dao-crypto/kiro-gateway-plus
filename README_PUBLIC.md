@@ -68,15 +68,16 @@ High-balance mode reads the local quota cache. It does not query quota before ev
 
 ### 3. Quota Cache And Refresh Time / 额度缓存和刷新时间
 
-The dashboard reads cached quota data by default. Clicking **Refresh Balance** queries live quota data and updates the cache.
+The gateway refreshes cached quota data in the background by default. The interval is controlled by `KIRO_BALANCE_CACHE_TTL_SECONDS`; clicking **Refresh Balance** queries live quota data immediately.
 
-操作台默认读取额度缓存。点击 **刷新余额** 时才实时查询额度并更新缓存。
+网关默认会在后台自动刷新额度缓存，周期由 `KIRO_BALANCE_CACHE_TTL_SECONDS` 控制；点击 **刷新余额** 会立即实时查询一次。
 
 Relevant settings:
 
 ```env
 KIRO_BALANCE_CACHE_FILE="balance-cache.local.json"
 KIRO_BALANCE_CACHE_TTL_SECONDS="1800"
+KIRO_BALANCE_AUTO_REFRESH="true"
 ```
 
 相关设置：
@@ -84,6 +85,7 @@ KIRO_BALANCE_CACHE_TTL_SECONDS="1800"
 ```env
 KIRO_BALANCE_CACHE_FILE="balance-cache.local.json"
 KIRO_BALANCE_CACHE_TTL_SECONDS="1800"
+KIRO_BALANCE_AUTO_REFRESH="true"
 ```
 
 The default refresh cache time is 1800 seconds, or 30 minutes.
@@ -214,6 +216,7 @@ KIRO_RS_BASE_URL="http://127.0.0.1:8990"
 KIRO_RS_ADMIN_KEY="change-me-admin-key"
 KIRO_BALANCE_CACHE_FILE="balance-cache.local.json"
 KIRO_BALANCE_CACHE_TTL_SECONDS="1800"
+KIRO_BALANCE_AUTO_REFRESH="true"
 KIRO_USAGE_LEDGER_FILE="token-usage.local.json"
 KIRO_USAGE_LEDGER_MAX_RECORDS="2000"
 KIRO_MODEL_TEST_TIMEOUT_SECONDS="45"

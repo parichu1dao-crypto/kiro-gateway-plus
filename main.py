@@ -87,7 +87,7 @@ from kiro.model_resolver import ModelResolver
 from kiro.account_manager import AccountManager
 from kiro.routes_openai import router as openai_router
 from kiro.routes_anthropic import router as anthropic_router
-from kiro.dashboard import router as dashboard_router
+from kiro.dashboard import refresh_balance_cache_periodically, router as dashboard_router
 from kiro.exceptions import validation_exception_handler
 from kiro.debug_middleware import DebugLoggerMiddleware
 
@@ -518,6 +518,9 @@ async def lifespan(app: FastAPI):
     save_task = asyncio.create_task(
         app.state.account_manager.save_state_periodically()
     )
+    balance_refresh_task = asyncio.create_task(
+        refresh_balance_cache_periodically()
+    )
     
     logger.info("Account system initialized successfully")
     
@@ -528,8 +531,13 @@ async def lifespan(app: FastAPI):
     
     # Cancel background task
     save_task.cancel()
+    balance_refresh_task.cancel()
     try:
         await save_task
+    except asyncio.CancelledError:
+        pass
+    try:
+        await balance_refresh_task
     except asyncio.CancelledError:
         pass
     

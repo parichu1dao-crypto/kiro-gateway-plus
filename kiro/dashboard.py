@@ -7,6 +7,7 @@ and quota data from the existing Kiro Account Manager / kiro.rs admin API.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -20,6 +21,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
+from loguru import logger
 
 from kiro.config import PROXY_API_KEY
 from kiro.usage_tracker import get_account_usage_counts, get_usage_summary
@@ -39,6 +41,7 @@ BALANCE_CACHE_FILE = Path(
     )
 )
 BALANCE_CACHE_TTL_SECONDS = int(os.getenv("KIRO_BALANCE_CACHE_TTL_SECONDS", "1800"))
+BALANCE_AUTO_REFRESH = os.getenv("KIRO_BALANCE_AUTO_REFRESH", "true").lower() in ("true", "1", "yes", "on")
 BALANCE_CACHE_LOCK = Lock()
 DASHBOARD_ALLOWED_HOSTS = {"127.0.0.1", "::1", "localhost"}
 DASHBOARD_API_KEY = os.getenv("KIRO_DASHBOARD_API_KEY", "")
@@ -1268,6 +1271,33 @@ def _balances_payload(force_refresh: bool = False) -> dict[str, Any]:
         fresh = _fetch_live_balances_payload()
         _write_cache(fresh)
         return fresh
+
+
+async def refresh_balance_cache_periodically() -> None:
+    if not BALANCE_AUTO_REFRESH:
+        logger.info("Balance auto refresh disabled")
+        return
+
+    interval = max(60, BALANCE_CACHE_TTL_SECONDS)
+    logger.info(f"Balance auto refresh started (interval={interval}s)")
+
+    while True:
+        try:
+            cached = _read_cache()
+            if not _is_cache_fresh(cached):
+                logger.info("Balance cache is stale or missing; refreshing now")
+                payload = await asyncio.to_thread(_balances_payload, True)
+                logger.info(
+                    "Balance cache refreshed: "
+                    f"{payload.get('okCount')}/{payload.get('totalCount')} accounts ok, "
+                    f"remaining={payload.get('totalRemaining')}"
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(f"Balance auto refresh failed: {exc}")
+
+        await asyncio.sleep(interval)
 
 
 def _mask_secret(value: Any) -> str:
