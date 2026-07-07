@@ -61,6 +61,7 @@ from kiro.utils import generate_conversation_id
 from kiro.tokenizer import estimate_request_tokens
 from kiro.config import WEB_SEARCH_ENABLED
 from kiro.mcp_tools import handle_native_web_search
+from kiro.usage_tracker import record_usage
 
 # Import debug_logger
 try:
@@ -145,6 +146,18 @@ async def _await_upstream(coro, operation: str):
                 f"{KIRO_UPSTREAM_REQUEST_TIMEOUT_SECONDS:g}s"
             ),
         ) from exc
+
+
+def _record_failed_usage(request_data: AnthropicMessagesRequest, account_id: str | None, error: object) -> None:
+    record_usage(
+        model=request_data.model,
+        account_id=account_id,
+        usage={},
+        stream=bool(request_data.stream),
+        status="failed",
+        error=str(error),
+        source="anthropic",
+    )
 
 
 @router.post("/v1/messages", dependencies=[Depends(verify_anthropic_api_key)])
@@ -507,6 +520,7 @@ async def messages(
                             finally:
                                 await http_client.close()
                                 if streaming_error:
+                                    _record_failed_usage(request_data, account.id, streaming_error)
                                     error_type = type(streaming_error).__name__
                                     error_msg = str(streaming_error) if str(streaming_error) else "(empty message)"
                                     logger.error(f"HTTP 500 - POST /v1/messages (streaming) - [{error_type}] {error_msg[:100]}")
@@ -586,6 +600,7 @@ async def messages(
                             account.id, request_data.model, error_type,
                             response.status_code, error_reason
                         )
+                        _record_failed_usage(request_data, account.id, last_error_message)
                         
                         logger.warning(f"HTTP {response.status_code} - POST /v1/messages - {last_error_message[:100]}")
                         
@@ -609,6 +624,7 @@ async def messages(
                             account.id, request_data.model, error_type,
                             response.status_code, error_reason
                         )
+                        _record_failed_usage(request_data, account.id, last_error_message)
                         
                         # Single account - no point in failover, break immediately
                         if len(all_accounts) == 1:
@@ -628,6 +644,7 @@ async def messages(
                         account.id, request_data.model, ErrorType.RECOVERABLE,
                         e.status_code, None
                     )
+                    _record_failed_usage(request_data, account.id, e.detail)
                     
                     last_error_message = str(e.detail)
                     last_error_status = e.status_code
@@ -647,6 +664,7 @@ async def messages(
                 raise
             except Exception as e:
                 await http_client.close()
+                _record_failed_usage(request_data, account.id, e)
                 logger.error(f"Internal error: {e}", exc_info=True)
                 logger.error(f"HTTP 500 - POST /v1/messages - {str(e)[:100]}")
                 if debug_logger:
@@ -822,6 +840,7 @@ async def messages(
             # Flush debug logs on error
             if debug_logger:
                 debug_logger.flush_on_error(response.status_code, error_message)
+            _record_failed_usage(request_data, getattr(account, "id", None), error_message)
             
             # Return error in Anthropic format
             return JSONResponse(
@@ -873,6 +892,7 @@ async def messages(
                 finally:
                     await http_client.close()
                     if streaming_error:
+                        _record_failed_usage(request_data, getattr(account, "id", None), streaming_error)
                         error_type = type(streaming_error).__name__
                         error_msg = str(streaming_error) if str(streaming_error) else "(empty message)"
                         logger.error(f"HTTP 500 - POST /v1/messages (streaming) - [{error_type}] {error_msg[:100]}")
@@ -922,6 +942,7 @@ async def messages(
     
     except HTTPException as e:
         await http_client.close()
+        _record_failed_usage(request_data, getattr(account, "id", None), e.detail)
         
         # Network errors (502/504 from request_with_retry) = RECOVERABLE
         # In legacy mode, we still log them but re-raise (no failover available)
@@ -934,6 +955,7 @@ async def messages(
         raise
     except Exception as e:
         await http_client.close()
+        _record_failed_usage(request_data, getattr(account, "id", None), e)
         logger.error(f"Internal error: {e}", exc_info=True)
         logger.error(f"HTTP 500 - POST /v1/messages - {str(e)[:100]}")
         if debug_logger:

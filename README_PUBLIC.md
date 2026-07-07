@@ -94,7 +94,7 @@ The default refresh cache time is 1800 seconds, or 30 minutes.
 
 ### 4. Token Usage Ledger / Token 用量台账
 
-The gateway records usage locally when a response contains usage data or when usage can be estimated by the gateway.
+The gateway records usage locally when a response contains usage data or when usage can be estimated by the gateway. Recent request details can be capped by `KIRO_USAGE_LEDGER_MAX_RECORDS`, while all-time totals continue accumulating.
 
 当响应包含 usage 信息，或网关可以估算 usage 时，会在本地记录 Token 用量。
 
@@ -102,14 +102,14 @@ Default file:
 
 ```env
 KIRO_USAGE_LEDGER_FILE="token-usage.local.json"
-KIRO_USAGE_LEDGER_MAX_RECORDS="2000"
+KIRO_USAGE_LEDGER_MAX_RECORDS="100000"
 ```
 
 默认文件：
 
 ```env
 KIRO_USAGE_LEDGER_FILE="token-usage.local.json"
-KIRO_USAGE_LEDGER_MAX_RECORDS="2000"
+KIRO_USAGE_LEDGER_MAX_RECORDS="100000"
 ```
 
 Recorded fields include:
@@ -218,7 +218,7 @@ KIRO_BALANCE_CACHE_FILE="balance-cache.local.json"
 KIRO_BALANCE_CACHE_TTL_SECONDS="1800"
 KIRO_BALANCE_AUTO_REFRESH="true"
 KIRO_USAGE_LEDGER_FILE="token-usage.local.json"
-KIRO_USAGE_LEDGER_MAX_RECORDS="2000"
+KIRO_USAGE_LEDGER_MAX_RECORDS="100000"
 KIRO_MODEL_TEST_TIMEOUT_SECONDS="45"
 KIRO_UPSTREAM_KEEPALIVE="auto"
 KIRO_UPSTREAM_REQUEST_TIMEOUT_SECONDS="180"

@@ -19,7 +19,7 @@ from typing import Any, Optional
 
 
 USAGE_LEDGER_FILE = Path(os.getenv("KIRO_USAGE_LEDGER_FILE", "token-usage.local.json"))
-USAGE_LEDGER_MAX_RECORDS = int(os.getenv("KIRO_USAGE_LEDGER_MAX_RECORDS", "2000"))
+USAGE_LEDGER_MAX_RECORDS = int(os.getenv("KIRO_USAGE_LEDGER_MAX_RECORDS", "100000"))
 _LOCK = Lock()
 
 
@@ -66,6 +66,43 @@ def _write_payload_unlocked(payload: dict[str, Any]) -> None:
     tmp_path.replace(USAGE_LEDGER_FILE)
 
 
+def _empty_totals() -> dict[str, int]:
+    return {
+        "requests": 0,
+        "promptTokens": 0,
+        "completionTokens": 0,
+        "totalTokens": 0,
+        "failed": 0,
+    }
+
+
+def _totals_from_records(records: list[Any]) -> dict[str, int]:
+    totals = _empty_totals()
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        prompt = int(item.get("promptTokens") or 0)
+        completion = int(item.get("completionTokens") or 0)
+        total = int(item.get("totalTokens") or (prompt + completion))
+        totals["requests"] += 1
+        totals["promptTokens"] += prompt
+        totals["completionTokens"] += completion
+        totals["totalTokens"] += total
+        totals["failed"] += 1 if item.get("status") != "ok" else 0
+    return totals
+
+
+def _get_all_time_totals(payload: dict[str, Any], records: list[Any]) -> dict[str, int]:
+    totals = payload.get("totalsAllTime")
+    if not isinstance(totals, dict):
+        totals = _totals_from_records(records)
+        payload["totalsAllTime"] = totals
+    merged = _empty_totals()
+    for key in merged:
+        merged[key] = int(totals.get(key) or 0)
+    return merged
+
+
 def record_usage(
     *,
     model: str,
@@ -104,6 +141,13 @@ def record_usage(
         with _LOCK:
             payload = _read_payload_unlocked()
             records = payload.setdefault("records", [])
+            totals = _get_all_time_totals(payload, records)
+            totals["requests"] += 1
+            totals["promptTokens"] += prompt_tokens
+            totals["completionTokens"] += completion_tokens
+            totals["totalTokens"] += total_tokens
+            totals["failed"] += 1 if status != "ok" else 0
+            payload["totalsAllTime"] = totals
             records.append(record)
             if len(records) > USAGE_LEDGER_MAX_RECORDS:
                 del records[: len(records) - USAGE_LEDGER_MAX_RECORDS]
@@ -122,13 +166,7 @@ def get_usage_summary(limit: int = 50) -> dict[str, Any]:
     if not isinstance(records, list):
         records = []
 
-    totals = {
-        "requests": len(records),
-        "promptTokens": 0,
-        "completionTokens": 0,
-        "totalTokens": 0,
-        "failed": 0,
-    }
+    totals = _get_all_time_totals(payload, records)
     by_model: dict[str, dict[str, Any]] = {}
     by_account: dict[str, dict[str, Any]] = {}
     today = datetime.now(timezone.utc).date()
@@ -140,10 +178,6 @@ def get_usage_summary(limit: int = 50) -> dict[str, Any]:
         completion = int(item.get("completionTokens") or 0)
         total = int(item.get("totalTokens") or (prompt + completion))
         failed = item.get("status") != "ok"
-        totals["promptTokens"] += prompt
-        totals["completionTokens"] += completion
-        totals["totalTokens"] += total
-        totals["failed"] += 1 if failed else 0
 
         model = str(item.get("model") or "unknown")
         model_row = by_model.setdefault(model, {"model": model, "requests": 0, "totalTokens": 0})

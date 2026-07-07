@@ -119,6 +119,17 @@ async def _await_upstream(coro, operation: str):
         ) from exc
 
 
+def _record_failed_usage(request_data: ChatCompletionRequest, account_id: str | None, error: object) -> None:
+    record_usage(
+        model=request_data.model,
+        account_id=account_id,
+        usage={},
+        stream=bool(request_data.stream),
+        status="failed",
+        error=str(error),
+    )
+
+
 @router.get("/")
 async def root():
     """
@@ -531,6 +542,7 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
                             account.id, request_data.model, error_type,
                             response.status_code, error_reason
                         )
+                        _record_failed_usage(request_data, account.id, last_error_message)
                         
                         logger.warning(f"HTTP {response.status_code} - POST /v1/chat/completions - {last_error_message[:100]}")
                         
@@ -554,6 +566,7 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
                             account.id, request_data.model, error_type,
                             response.status_code, error_reason
                         )
+                        _record_failed_usage(request_data, account.id, last_error_message)
                         
                         # Single account - no point in failover, break immediately
                         if len(all_accounts) == 1:
@@ -573,6 +586,7 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
                         account.id, request_data.model, ErrorType.RECOVERABLE,
                         e.status_code, None
                     )
+                    _record_failed_usage(request_data, account.id, e.detail)
                     
                     last_error_message = str(e.detail)
                     last_error_status = e.status_code
@@ -592,6 +606,7 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
                 raise
             except Exception as e:
                 await http_client.close()
+                _record_failed_usage(request_data, account.id, e)
                 logger.error(f"Internal error: {e}", exc_info=True)
                 logger.error(f"HTTP 500 - POST /v1/chat/completions - {str(e)[:100]}")
                 if debug_logger:
@@ -709,6 +724,7 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
             # Flush debug logs on error ("errors" mode)
             if debug_logger:
                 debug_logger.flush_on_error(response.status_code, error_message)
+            _record_failed_usage(request_data, getattr(account, "id", None), error_message)
             
             # Return error in OpenAI API format
             return JSONResponse(
@@ -778,6 +794,7 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
                     await http_client.close()
                     # Log access log for streaming (success or error)
                     if streaming_error:
+                        _record_failed_usage(request_data, getattr(account, "id", None), streaming_error)
                         error_type = type(streaming_error).__name__
                         error_msg = str(streaming_error) if str(streaming_error) else "(empty message)"
                         logger.error(f"HTTP 500 - POST /v1/chat/completions (streaming) - [{error_type}] {error_msg[:100]}")
@@ -835,6 +852,7 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
     
     except HTTPException as e:
         await http_client.close()
+        _record_failed_usage(request_data, getattr(account, "id", None), e.detail)
         
         # Network errors (502/504 from request_with_retry) = RECOVERABLE
         # In legacy mode, we still log them but re-raise (no failover available)
@@ -849,6 +867,7 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
         raise
     except Exception as e:
         await http_client.close()
+        _record_failed_usage(request_data, getattr(account, "id", None), e)
         logger.error(f"Internal error: {e}", exc_info=True)
         # Log access log for internal error
         logger.error(f"HTTP 500 - POST /v1/chat/completions - {str(e)[:100]}")

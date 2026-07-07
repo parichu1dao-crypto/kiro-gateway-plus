@@ -808,7 +808,7 @@ HTML = r"""<!doctype html>
         balanceCacheFile: document.getElementById('settingBalanceFile').value.trim(),
         balanceCacheTtlSeconds: Number(document.getElementById('settingBalanceTtl').value || 1800),
         usageLedgerFile: document.getElementById('settingUsageFile').value.trim(),
-        usageLedgerMaxRecords: Number(document.getElementById('settingUsageMax').value || 2000),
+        usageLedgerMaxRecords: Number(document.getElementById('settingUsageMax').value || 100000),
         modelTestTimeoutSeconds: Number(document.getElementById('settingModelTimeout').value || 45),
       };
       const accountService = {
@@ -1393,7 +1393,7 @@ def _settings_payload(reveal: bool = False) -> dict[str, Any]:
             "balanceCacheFile": env_value("KIRO_BALANCE_CACHE_FILE", env_value("BALANCE_CACHE_FILE", "balance-cache.local.json")),
             "balanceCacheTtlSeconds": int(env_value("KIRO_BALANCE_CACHE_TTL_SECONDS", "1800") or "1800"),
             "usageLedgerFile": env_value("KIRO_USAGE_LEDGER_FILE", "token-usage.local.json"),
-            "usageLedgerMaxRecords": int(env_value("KIRO_USAGE_LEDGER_MAX_RECORDS", "2000") or "2000"),
+            "usageLedgerMaxRecords": int(env_value("KIRO_USAGE_LEDGER_MAX_RECORDS", "100000") or "100000"),
             "modelTestTimeoutSeconds": int(env_value("KIRO_MODEL_TEST_TIMEOUT_SECONDS", "45") or "45"),
         },
         "accountService": {
@@ -1468,8 +1468,50 @@ def _merge_usage_counts_into_accounts(payload: dict[str, Any]) -> dict[str, Any]
             int(account.get("successCount") or 0),
             int(usage.get("successCount") or 0),
         )
+        account["failureCount"] = max(
+            int(account.get("failureCount") or 0),
+            int(usage.get("failureCount") or 0),
+        )
         if usage.get("lastUsedAt") and not account.get("lastUsedAt"):
             account["lastUsedAt"] = usage.get("lastUsedAt")
+    return payload
+
+
+def _merge_runtime_counts_into_accounts(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    credentials = payload.get("credentials")
+    if not isinstance(credentials, list):
+        return payload
+
+    try:
+        manager = request.app.state.account_manager
+        accounts = getattr(manager, "_accounts", {})
+    except Exception:
+        return payload
+
+    by_email: dict[str, Any] = {}
+    for account_id, account in accounts.items():
+        try:
+            email = manager._account_email(account_id)
+        except Exception:
+            email = None
+        if email:
+            by_email[str(email).strip().lower()] = account
+
+    for item in credentials:
+        if not isinstance(item, dict):
+            continue
+        email = str(item.get("email") or "").strip().lower()
+        account = by_email.get(email)
+        if not account:
+            continue
+        stats = getattr(account, "stats", None)
+        success_count = int(getattr(stats, "successful_requests", 0) or 0)
+        failure_count = max(
+            int(getattr(stats, "failed_requests", 0) or 0),
+            int(getattr(account, "failures", 0) or 0),
+        )
+        item["successCount"] = max(int(item.get("successCount") or 0), success_count)
+        item["failureCount"] = max(int(item.get("failureCount") or 0), failure_count)
     return payload
 
 
@@ -1552,6 +1594,7 @@ def dashboard_accounts(request: Request) -> Response:
     try:
         payload = _kiro_get("/api/admin/credentials")
         payload = _merge_usage_counts_into_accounts(payload)
+        payload = _merge_runtime_counts_into_accounts(payload, request)
         return Response(
             content=json.dumps(payload, ensure_ascii=False),
             media_type="application/json; charset=utf-8",
