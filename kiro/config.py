@@ -548,6 +548,10 @@ BALANCE_CACHE_FILE: str = os.getenv(
     "balance-cache.local.json",
 )
 
+# Automatically pause an account until next month when cached quota usage reaches
+# this percentage. Set to 0 to disable.
+ACCOUNT_QUOTA_PAUSE_USAGE_PERCENT: float = float(os.getenv("ACCOUNT_QUOTA_PAUSE_USAGE_PERCENT", "98"))
+
 # ==================================================================================================
 # Circuit Breaker Settings
 # ==================================================================================================

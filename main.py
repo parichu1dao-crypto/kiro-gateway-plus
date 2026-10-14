@@ -716,39 +716,30 @@ def resolve_server_config(args: argparse.Namespace) -> tuple[str, int]:
 def print_startup_banner(host: str, port: int) -> None:
     """
     Print a startup banner with server information.
-    
+
     Args:
         host: Server host address
         port: Server port
     """
-    # ANSI color codes
-    GREEN = "\033[92m"
-    CYAN = "\033[96m"
-    YELLOW = "\033[93m"
-    WHITE = "\033[97m"
-    BOLD = "\033[1m"
-    DIM = "\033[2m"
-    RESET = "\033[0m"
-    
-    # Determine display URL
+    # Keep startup output ASCII-only so Windows background starts do not fail
+    # under the default GBK console encoding.
     display_host = "localhost" if host == "0.0.0.0" else host
     url = f"http://{display_host}:{port}"
-    
-    print()
-    print(f"  {WHITE}{BOLD}👻 {APP_TITLE} v{APP_VERSION}{RESET}")
-    print()
-    print(f"  {WHITE}Server running at:{RESET}")
-    print(f"  {GREEN}{BOLD}➜  {url}{RESET}")
-    print()
-    print(f"  {DIM}API Docs:      {url}/docs{RESET}")
-    print(f"  {DIM}Health Check:  {url}/health{RESET}")
-    print()
-    print(f"  {DIM}{'─' * 48}{RESET}")
-    print(f"  {WHITE}💬 Found a bug? Need help? Have questions?{RESET}")
-    print(f"  {YELLOW}➜  https://github.com/jwadow/kiro-gateway/issues{RESET}")
-    print(f"  {DIM}{'─' * 48}{RESET}")
-    print()
 
+    print()
+    print(f"  {APP_TITLE} v{APP_VERSION}")
+    print()
+    print("  Server running at:")
+    print(f"  -> {url}")
+    print()
+    print(f"  API Docs:      {url}/docs")
+    print(f"  Health Check:  {url}/health")
+    print()
+    print(f"  {'-' * 48}")
+    print("  Found a bug? Need help? Have questions?")
+    print("  -> https://github.com/parichu1dao-crypto/kiro-gateway-plus/issues")
+    print(f"  {'-' * 48}")
+    print()
 
 # --- Entry Point ---
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ The console includes:
 - Usage guide and disclaimer.
 - Collapsible account section.
 - Account list with balance, status, success/failure counts, disable/reset/refresh actions.
+- Account grouping and quick group switching.
 - Batch account import and multi-select deletion.
 
 操作台包含：
@@ -44,6 +45,7 @@ The console includes:
 - 使用说明和免责说明。
 - 可折叠账号区域。
 - 账号列表：余额、状态、成功/失败次数、禁用、重置、刷新。
+- 账号分组及快速切换。
 - 批量导入账号和多选删除账号。
 
 ### 2. Multi-Account Routing / 多账号调度
@@ -91,6 +93,17 @@ KIRO_BALANCE_AUTO_REFRESH="true"
 The default refresh cache time is 1800 seconds, or 30 minutes.
 
 默认缓存时间是 1800 秒，也就是 30 分钟。
+
+Accounts whose cached monthly usage reaches the configured threshold are paused
+until the first day of the next month. The default threshold is 98%; set it to
+`0` to disable this behavior.
+
+当缓存中的月度用量达到设定阈值时，账号会自动暂停到下个月 1 日。默认阈值为
+98%；设置为 `0` 可以关闭此行为。
+
+```env
+ACCOUNT_QUOTA_PAUSE_USAGE_PERCENT="98"
+```
 
 ### 4. Token Usage Ledger / Token 用量台账
 

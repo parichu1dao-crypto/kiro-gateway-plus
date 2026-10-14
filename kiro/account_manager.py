@@ -60,6 +60,7 @@ from kiro.config import (
     ACCOUNT_ROUTING_STRATEGY,
     ACCOUNT_FIXED_ID,
     BALANCE_CACHE_FILE,
+    ACCOUNT_QUOTA_PAUSE_USAGE_PERCENT,
     FALLBACK_MODELS,
 )
 from kiro.utils import get_kiro_headers
@@ -97,6 +98,14 @@ def _format_duration(seconds: float) -> str:
         return f"{int(seconds / 86400)}d"
 
 
+def _next_month_start_epoch() -> float:
+    """Return local timestamp for 00:00:00 on the first day of next month."""
+    now = time.localtime()
+    year = now.tm_year + (1 if now.tm_mon == 12 else 0)
+    month = 1 if now.tm_mon == 12 else now.tm_mon + 1
+    return time.mktime((year, month, 1, 0, 0, 0, -1, -1, -1))
+
+
 @dataclass
 class AccountStats:
     """
@@ -124,6 +133,7 @@ class Account:
         model_resolver: Model resolver (lazy initialized)
         failures: Consecutive failure count (for Circuit Breaker)
         last_failure_time: Timestamp of last failure
+        quota_exhausted_until: Local timestamp when monthly quota can be tried again
         models_cached_at: Timestamp of last model cache update
         stats: Usage statistics
     """
@@ -133,6 +143,7 @@ class Account:
     model_resolver: Optional[ModelResolver] = None
     failures: int = 0
     last_failure_time: float = 0.0
+    quota_exhausted_until: float = 0.0
     models_cached_at: float = 0.0
     stats: AccountStats = field(default_factory=AccountStats)
 
@@ -189,6 +200,7 @@ class AccountManager:
         self._fixed_account_id: str = ACCOUNT_FIXED_ID
         self._balance_cache_mtime: float = 0.0
         self._balance_cache_by_email: Dict[str, Dict] = {}
+        self._balance_cache_by_key: Dict[str, Dict] = {}
     
     async def load_credentials(self) -> None:
         """
@@ -348,6 +360,7 @@ class AccountManager:
                     account = self._accounts[account_id]
                     account.failures = data.get("failures", 0)
                     account.last_failure_time = data.get("last_failure_time", 0.0)
+                    account.quota_exhausted_until = data.get("quota_exhausted_until", 0.0)
                     account.models_cached_at = data.get("models_cached_at", 0.0)
                     
                     stats_data = data.get("stats", {})
@@ -377,6 +390,7 @@ class AccountManager:
                 account_id: {
                     "failures": account.failures,
                     "last_failure_time": account.last_failure_time,
+                    "quota_exhausted_until": account.quota_exhausted_until,
                     "models_cached_at": account.models_cached_at,
                     "stats": {
                         "total_requests": account.stats.total_requests,
@@ -430,13 +444,20 @@ class AccountManager:
 
     def _account_email(self, account_id: str) -> Optional[str]:
         """
-        Infer account email from the credential filename.
+        Read the account email from JSON, falling back to the filename.
 
         Imported files are named like:
-        01_user_example_at_example.com.json
+        01_JacobNelson5176_at_outlook.com.json
         """
         try:
-            name = Path(account_id).name
+            path = Path(account_id)
+            if path.is_file():
+                with open(path, "r", encoding="utf-8") as credential_file:
+                    email = str(json.load(credential_file).get("email") or "").strip()
+                if "@" in email:
+                    return email.lower()
+
+            name = path.name
             if name.lower().endswith(".json"):
                 name = name[:-5]
             if "_" in name:
@@ -453,9 +474,6 @@ class AccountManager:
         This is intentionally local-file only; account selection must never wait
         on quota network requests.
         """
-        if self._routing_strategy != "high_balance":
-            return
-
         cache_path = Path(BALANCE_CACHE_FILE)
         if not cache_path.exists():
             return
@@ -469,20 +487,98 @@ class AccountManager:
                 payload = json.load(f)
 
             by_email: Dict[str, Dict] = {}
+            by_key: Dict[str, Dict] = {}
             for item in payload.get("accounts", []):
                 email = str(item.get("email") or "").lower()
                 if email:
                     by_email[email] = item
+                    by_key[email] = item
+                for key_name in ("accountId", "path", "file", "credentialPath", "credentialsPath"):
+                    key = str(item.get(key_name) or "").lower()
+                    if key:
+                        by_key[key] = item
+                        by_key[Path(key).name.lower()] = item
+                item_id = item.get("id")
+                if item_id is not None:
+                    by_key[str(item_id).lower()] = item
 
             self._balance_cache_by_email = by_email
+            self._balance_cache_by_key = by_key
             self._balance_cache_mtime = mtime
-            logger.info(f"Loaded balance cache for {len(by_email)} account(s): {BALANCE_CACHE_FILE}")
+            logger.info(f"Loaded balance cache for {len(by_key)} account key(s): {BALANCE_CACHE_FILE}")
         except Exception as e:
             logger.warning(f"Failed to load balance cache {BALANCE_CACHE_FILE}: {e}")
 
-    def _balance_rank(self, account_id: str) -> tuple:
+    def _balance_item_for_account(self, account_id: str) -> Optional[Dict]:
         email = self._account_email(account_id)
-        item = self._balance_cache_by_email.get(email or "")
+        if email:
+            item = self._balance_cache_by_email.get(email)
+            if item:
+                return item
+
+        account_key = account_id.lower()
+        return (
+            self._balance_cache_by_key.get(account_key)
+            or self._balance_cache_by_key.get(Path(account_id).name.lower())
+        )
+
+    def _balance_usage_percent(self, item: Dict) -> float:
+        try:
+            explicit = item.get("usagePercentage")
+            if explicit is not None:
+                return float(explicit)
+        except (TypeError, ValueError):
+            pass
+
+        try:
+            used = float(item.get("currentUsage") or item.get("used") or 0.0)
+            limit = float(item.get("usageLimit") or item.get("limit") or 0.0)
+            if limit > 0:
+                return used / limit * 100.0
+        except (TypeError, ValueError):
+            pass
+
+        return 0.0
+
+    def _maybe_pause_account_for_quota(self, account_id: str, item: Dict) -> bool:
+        threshold = ACCOUNT_QUOTA_PAUSE_USAGE_PERCENT
+        if threshold <= 0:
+            return False
+        if not item.get("ok"):
+            return False
+
+        account = self._accounts.get(account_id)
+        if not account:
+            return False
+
+        usage_percent = self._balance_usage_percent(item)
+        if usage_percent < threshold:
+            if account.quota_exhausted_until:
+                account.quota_exhausted_until = 0.0
+                account.failures = 0
+                account.last_failure_time = 0.0
+                self._dirty = True
+                logger.info(
+                    f"Account {account_id} quota recovered at {usage_percent:.1f}% usage; "
+                    "monthly pause cleared"
+                )
+            return False
+
+        until = _next_month_start_epoch()
+        if account.quota_exhausted_until != until:
+            account.quota_exhausted_until = until
+            account.failures = max(account.failures, 12)
+            account.last_failure_time = time.time()
+            self._dirty = True
+            reset_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(until))
+            logger.warning(
+                f"Account {account_id} quota usage {usage_percent:.1f}% >= "
+                f"{threshold:.1f}%; paused until {reset_at}"
+            )
+        return True
+
+    def _balance_rank(self, account_id: str) -> tuple:
+        item = self._balance_item_for_account(account_id)
         if not item:
             return (1, 0.0, account_id)
 
@@ -497,6 +593,47 @@ class AccountManager:
         if not self._balance_cache_by_email:
             return account_ids
         return sorted(account_ids, key=self._balance_rank)
+
+    def _filter_accounts_with_balance(self, account_ids: List[str]) -> List[str]:
+        self._load_balance_cache_if_needed()
+        if not self._balance_cache_by_key:
+            return account_ids
+
+        filtered: List[str] = []
+        skipped = 0
+        paused = 0
+        for account_id in account_ids:
+            item = self._balance_item_for_account(account_id)
+            if not item:
+                filtered.append(account_id)
+                continue
+
+            if self._maybe_pause_account_for_quota(account_id, item):
+                paused += 1
+                continue
+
+            ok = bool(item.get("ok"))
+            remaining = float(item.get("remaining") or 0.0)
+            if ok and remaining <= 0:
+                skipped += 1
+                continue
+            filtered.append(account_id)
+
+        if skipped:
+            logger.info(f"Skipped {skipped} account(s) with no remaining balance")
+        if paused:
+            logger.info(
+                f"Paused {paused} account(s) with quota usage >= "
+                f"{ACCOUNT_QUOTA_PAUSE_USAGE_PERCENT:.1f}%"
+            )
+        return filtered
+
+    def _is_quota_exhausted_for_month(self, account: Account) -> bool:
+        return bool(account.quota_exhausted_until and time.time() < account.quota_exhausted_until)
+
+    def _quota_exhausted_message(self, account_id: str, until: float) -> str:
+        reset_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(until))
+        return f"Account {account_id} quota paused; skipping until {reset_at}"
 
     def _normalize_routing_strategy(self, strategy: str) -> str:
         supported = {"round_robin", "high_balance", "random_round_robin", "fixed"}
@@ -525,6 +662,7 @@ class AccountManager:
         account_ids = list(self._accounts.keys())
         if self._routing_strategy == "fixed":
             return [self._fixed_account_id] if self._fixed_account_id in self._accounts else []
+        account_ids = self._filter_accounts_with_balance(account_ids)
         if self._routing_strategy == "high_balance":
             return self._order_accounts_by_balance(account_ids)
         if self._routing_strategy == "random_round_robin":
@@ -759,6 +897,10 @@ class AccountManager:
             if len(self._accounts) == 1:
                 account_id = list(self._accounts.keys())[0]
                 account = self._accounts[account_id]
+
+                if self._is_quota_exhausted_for_month(account):
+                    logger.info(self._quota_exhausted_message(account_id, account.quota_exhausted_until))
+                    return None
                 
                 # Skip if already tried in current failover loop
                 if exclude_accounts and account_id in exclude_accounts:
@@ -809,6 +951,10 @@ class AccountManager:
                 # Skip accounts already tried in current failover loop
                 if exclude_accounts and account_id in exclude_accounts:
                     continue
+
+                if self._is_quota_exhausted_for_month(account):
+                    logger.info(self._quota_exhausted_message(account_id, account.quota_exhausted_until))
+                    continue
                 
                 # Check Circuit Breaker (Half-Open state with exponential backoff)
                 if account.failures > 0:
@@ -820,6 +966,11 @@ class AccountManager:
                     effective_timeout = ACCOUNT_RECOVERY_TIMEOUT * backoff_multiplier
                     
                     if time_since_failure < effective_timeout:
+                        # Hard cooldowns, such as monthly quota exhaustion,
+                        # should not be probed during large batch jobs.
+                        if account.failures >= 12:
+                            continue
+
                         # Probabilistic retry (10% chance)
                         if random.random() > ACCOUNT_PROBABILISTIC_RETRY_CHANCE:
                             continue
@@ -876,6 +1027,9 @@ class AccountManager:
             if account.failures > 0:
                 account.failures = 0
                 self._dirty = True
+            if account.quota_exhausted_until and time.time() >= account.quota_exhausted_until:
+                account.quota_exhausted_until = 0.0
+                self._dirty = True
             
             # Update stats
             account.stats.total_requests += 1
@@ -907,7 +1061,13 @@ class AccountManager:
             
             # Update failure count (only for RECOVERABLE)
             if error_type == ErrorType.RECOVERABLE:
-                account.failures += 1
+                if reason == "MONTHLY_REQUEST_COUNT":
+                    # Monthly quota exhaustion recovers on the next natural
+                    # month, not after a short cooldown.
+                    account.failures = max(account.failures + 1, 12)
+                    account.quota_exhausted_until = _next_month_start_epoch()
+                else:
+                    account.failures += 1
                 account.last_failure_time = time.time()
                 self._dirty = True
                 

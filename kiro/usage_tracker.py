@@ -226,7 +226,35 @@ def _account_keys(record: dict[str, Any]) -> set[str]:
     return keys
 
 
-def get_account_usage_counts() -> dict[str, dict[str, Any]]:
+def _record_datetime(record: dict[str, Any]) -> Optional[datetime]:
+    timestamp = record.get("timestamp")
+    if timestamp:
+        try:
+            parsed = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
+        except Exception:
+            pass
+
+    timestamp_epoch = record.get("timestampEpoch")
+    try:
+        return datetime.fromtimestamp(float(timestamp_epoch), timezone.utc)
+    except Exception:
+        return None
+
+
+def _is_current_local_month(record: dict[str, Any]) -> bool:
+    record_dt = _record_datetime(record)
+    if not record_dt:
+        return False
+    local_tz = datetime.now().astimezone().tzinfo
+    now = datetime.now(local_tz)
+    local_dt = record_dt.astimezone(local_tz)
+    return local_dt.year == now.year and local_dt.month == now.month
+
+
+def get_account_usage_counts(period: str = "all") -> dict[str, dict[str, Any]]:
     """
     Return request counts indexed by account email, account id, and filename.
 
@@ -242,7 +270,11 @@ def get_account_usage_counts() -> dict[str, dict[str, Any]]:
         return {}
 
     aggregates: dict[str, dict[str, Any]] = {}
+    current_month_only = period == "current_month"
+
     for record in records:
+        if current_month_only and not _is_current_local_month(record):
+            continue
         keys = _account_keys(record)
         if not keys:
             continue
@@ -256,11 +288,20 @@ def get_account_usage_counts() -> dict[str, dict[str, Any]]:
                 "successCount": 0,
                 "failureCount": 0,
                 "requestCount": 0,
+                "promptTokens": 0,
+                "completionTokens": 0,
+                "totalTokens": 0,
                 "lastUsedAt": None,
                 "lastUsedAtEpoch": 0.0,
             },
         )
+        prompt = int(record.get("promptTokens") or 0)
+        completion = int(record.get("completionTokens") or 0)
+        total = int(record.get("totalTokens") or (prompt + completion))
         aggregate["requestCount"] += 1
+        aggregate["promptTokens"] += prompt
+        aggregate["completionTokens"] += completion
+        aggregate["totalTokens"] += total
         if failed:
             aggregate["failureCount"] += 1
         else:

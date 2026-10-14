@@ -46,6 +46,8 @@ BALANCE_CACHE_LOCK = Lock()
 DASHBOARD_ALLOWED_HOSTS = {"127.0.0.1", "::1", "localhost"}
 DASHBOARD_API_KEY = os.getenv("KIRO_DASHBOARD_API_KEY", "")
 MODEL_TEST_TIMEOUT_SECONDS = int(os.getenv("KIRO_MODEL_TEST_TIMEOUT_SECONDS", "45"))
+ESTIMATED_TOKENS_PER_CREDIT = float(os.getenv("KIRO_ESTIMATED_TOKENS_PER_CREDIT", "36700"))
+LOCAL_ACCOUNT_USAGE_LIMIT = float(os.getenv("KIRO_LOCAL_ACCOUNT_USAGE_LIMIT", "50"))
 
 router = APIRouter(tags=["Dashboard"])
 
@@ -153,6 +155,22 @@ HTML = r"""<!doctype html>
       transition: width 160ms ease;
     }
     .status { color: var(--muted); margin: 8px 0 14px; }
+    .group-switch {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 12px 0;
+    }
+    .group-switch button {
+      min-width: 0;
+      background: #172131;
+      border-color: #33445b;
+      color: var(--text);
+    }
+    .group-switch button.active {
+      background: #1769c2;
+      border-color: #2d79c7;
+    }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -431,6 +449,7 @@ HTML = r"""<!doctype html>
     </div>
     <div class="status" id="routingStatus">正在读取调用方式...</div>
     <div class="status" id="accountStatus">正在读取账号...</div>
+    <div class="group-switch" id="accountGroupSwitch"></div>
     <div class="manager">
       <textarea id="importText" data-i18n-placeholder="importPlaceholder" placeholder="粘贴一个或多个账号 JSON。支持 JSON 数组，或每行一个 JSON 对象。"></textarea>
       <div class="manager-side">
@@ -498,6 +517,13 @@ HTML = r"""<!doctype html>
         limitCol: '总额',
         remainingPctCol: '剩余%',
         accountStatusTitle: '账号状态',
+        groupOld: '第一组：旧账号',
+        groupNew: '第二组：2026-07-09',
+        groupAll: '全部账号',
+        groupActiveSuffix: '调用中',
+        groupPausedSuffix: '暂停',
+        localAccountHint: '本地账号',
+        estimatedBalance: '估算',
         refreshAccounts: '刷新账号',
         routingStrategy: '调用方式',
         fixedAccount: '固定账号',
@@ -579,6 +605,13 @@ HTML = r"""<!doctype html>
         limitCol: 'Limit',
         remainingPctCol: 'Remaining %',
         accountStatusTitle: 'Account Status',
+        groupOld: 'Group 1: Legacy',
+        groupNew: 'Group 2: 2026-07-09',
+        groupAll: 'All Accounts',
+        groupActiveSuffix: 'active',
+        groupPausedSuffix: 'paused',
+        localAccountHint: 'Local account',
+        estimatedBalance: 'estimated',
         refreshAccounts: 'Refresh Accounts',
         routingStrategy: 'Routing Mode',
         fixedAccount: 'Fixed Account',
@@ -710,6 +743,7 @@ HTML = r"""<!doctype html>
     });
 
     let currentLang = localStorage.getItem('dashboardLang') || 'zh';
+    let currentAccountGroup = localStorage.getItem('accountGroup') || 'new_uploaded';
     function tr(key, values = {}) {
       const text = (translations[currentLang] && translations[currentLang][key]) || translations.zh[key] || key;
       return Object.entries(values).reduce((acc, [name, value]) => acc.replaceAll(`{${name}}`, value), text);
@@ -727,6 +761,7 @@ HTML = r"""<!doctype html>
         node.placeholder = tr(node.dataset.i18nPlaceholder);
       }
       if (window.lastRouting) renderRouting(window.lastRouting);
+      renderAccountGroupSwitch();
       renderCombinedTable();
     }
 
@@ -891,6 +926,7 @@ HTML = r"""<!doctype html>
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
         window.lastAccounts = data;
+        renderAccountGroupSwitch();
         renderCombinedTable();
         status.textContent = tr('accountsLoaded', { available: data.available, total: data.total, current: data.currentId || '-' });
       } catch (err) {
@@ -961,16 +997,19 @@ HTML = r"""<!doctype html>
     }
 
     async function setDisabled(id, disabled) {
+      if (String(id).startsWith('local:')) return;
       await apiPost(`/dashboard/api/accounts/${id}/disabled`, { disabled });
       await refreshAccounts();
     }
 
     async function resetAccount(id) {
+      if (String(id).startsWith('local:')) return;
       await apiPost(`/dashboard/api/accounts/${id}/reset`);
       await refreshAccounts();
     }
 
     async function refreshToken(id) {
+      if (String(id).startsWith('local:')) return;
       await apiPost(`/dashboard/api/accounts/${id}/refresh`);
       await refreshAccounts();
     }
@@ -1026,7 +1065,9 @@ HTML = r"""<!doctype html>
 
     function selectedAccountIds() {
       return Array.from(document.querySelectorAll('.accountSelect:checked'))
-        .map((node) => Number(node.value))
+        .map((node) => node.value)
+        .filter((value) => value && !value.startsWith('local:'))
+        .map((value) => Number(value))
         .filter((value) => Number.isFinite(value));
     }
 
@@ -1055,39 +1096,105 @@ HTML = r"""<!doctype html>
       }
     }
 
+    function accountGroups() {
+      const data = window.lastAccounts || {};
+      const groups = data.groups || [];
+      if (groups.length) return groups;
+      return [{ id: 'legacy', title: tr('groupOld'), credentials: data.credentials || [] }];
+    }
+
+    function activeGroup() {
+      const groups = accountGroups();
+      if (!groups.find((group) => group.id === currentAccountGroup)) {
+        currentAccountGroup = groups[0]?.id || 'legacy';
+        localStorage.setItem('accountGroup', currentAccountGroup);
+      }
+      return groups.find((group) => group.id === currentAccountGroup) || groups[0] || { credentials: [] };
+    }
+
+    function renderAccountGroupSwitch() {
+      const wrap = document.getElementById('accountGroupSwitch');
+      if (!wrap) return;
+      wrap.innerHTML = '';
+      for (const group of accountGroups()) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = group.id === currentAccountGroup ? 'active' : '';
+        const suffix = group.active ? tr('groupActiveSuffix') : tr('groupPausedSuffix');
+        const title = currentLang === 'en' ? (group.titleEn || group.title) : group.title;
+        button.textContent = `${title} (${group.count}) · ${suffix}`;
+        button.onclick = () => {
+          currentAccountGroup = group.id;
+          localStorage.setItem('accountGroup', currentAccountGroup);
+          renderAccountGroupSwitch();
+          renderCombinedTable();
+        };
+        wrap.appendChild(button);
+      }
+    }
+
     function renderCombinedTable() {
-      const accountData = window.lastAccounts || { credentials: [] };
+      const group = activeGroup();
       const balanceData = window.lastBalances || { accounts: [] };
       const balancesById = new Map((balanceData.accounts || []).map((item) => [Number(item.id), item]));
+      const balancesByEmail = new Map((balanceData.accounts || []).map((item) => [String(item.email || '').toLowerCase(), item]));
       const rows = document.getElementById('accountRows');
       rows.innerHTML = '';
-      for (const item of accountData.credentials || []) {
+      const groupBalances = [];
+      for (const item of group.credentials || []) {
         const row = document.createElement('tr');
         const disabled = Boolean(item.disabled);
         const current = Boolean(item.isCurrent);
-        const balance = balancesById.get(Number(item.id));
+        const balance = (item.source === 'local'
+          ? balancesByEmail.get(String(item.email || '').toLowerCase())
+          : balancesById.get(Number(item.id))) || item.balance;
         const balanceOk = Boolean(balance && balance.ok);
-        const state = current ? tr('current') : (!disabled && balanceOk) ? tr('ok') : tr('failed');
-        const stateClass = current || (!disabled && balanceOk) ? 'ok' : 'bad';
+        const state = current ? tr('current') : disabled ? tr('disabled') : balanceOk ? tr('ok') : (item.source === 'local' ? tr('localAccountHint') : tr('failed'));
+        const stateClass = current || (!disabled && (balanceOk || item.source === 'local')) ? 'ok' : 'bad';
         const remPct = balance && balance.usageLimit > 0 ? balance.remaining / balance.usageLimit * 100 : NaN;
+        if (balanceOk) groupBalances.push(balance);
+        const actions = item.manageable ? `
+            <button class="mini ${disabled ? '' : 'danger'}" onclick="setDisabled('${item.id}', ${!disabled})">${disabled ? tr('enable') : tr('disable')}</button>
+            <button class="mini" onclick="resetAccount('${item.id}')">${tr('reset')}</button>
+            <button class="mini" onclick="refreshToken('${item.id}')">${tr('refresh')}</button>
+          ` : `<span class="muted">${tr('localAccountHint')}</span>`;
         row.innerHTML = `
           <td class="check"><input type="checkbox" class="accountSelect" value="${item.id}" /></td>
-          <td>${item.id}</td>
-          <td class="email" title="${item.email || ''}">${item.email || '<span class="muted">unknown</span>'}</td>
+          <td>${item.displayId || item.id}</td>
+          <td class="email" title="${item.accountId || item.email || ''}">${item.email || item.shortId || '<span class="muted">unknown</span>'}</td>
           <td class="${stateClass}">${state}</td>
           <td class="num">${balanceOk ? fmt(balance.currentUsage) : '-'}</td>
           <td class="num ${balanceOk && balance.remaining <= 5 ? 'warn' : ''}">${balanceOk ? fmt(balance.remaining) : '-'}</td>
           <td class="num">${balanceOk ? fmt(balance.usageLimit) : '-'}</td>
-          <td class="num hide-sm">${balanceOk ? pct(remPct) : '<span class="muted">-</span>'}</td>
+          <td class="num hide-sm">${balanceOk ? `${pct(remPct)}${balance.estimated ? ` <span class="muted">${tr('estimatedBalance')}</span>` : ''}` : '<span class="muted">-</span>'}</td>
           <td class="num">${item.successCount ?? 0}</td>
           <td class="num ${item.failureCount > 0 || item.refreshFailureCount > 0 ? 'warn' : ''}">${item.failureCount ?? 0}/${item.refreshFailureCount ?? 0}</td>
           <td class="actions">
-            <button class="mini ${disabled ? '' : 'danger'}" onclick="setDisabled(${item.id}, ${!disabled})">${disabled ? tr('enable') : tr('disable')}</button>
-            <button class="mini" onclick="resetAccount(${item.id})">${tr('reset')}</button>
-            <button class="mini" onclick="refreshToken(${item.id})">${tr('refresh')}</button>
+            ${actions}
           </td>
         `;
         rows.appendChild(row);
+      }
+      renderGroupSummary(group, groupBalances);
+    }
+
+    function renderGroupSummary(group, balances) {
+      if (!group || !balances.length) return;
+      const totalUsed = balances.reduce((sum, item) => sum + Number(item.currentUsage || 0), 0);
+      const totalLimit = balances.reduce((sum, item) => sum + Number(item.usageLimit || 0), 0);
+      const totalRemaining = balances.reduce((sum, item) => sum + Number(item.remaining || 0), 0);
+      const remainingPct = totalLimit > 0 ? totalRemaining / totalLimit * 100 : 0;
+      const okCount = balances.filter((item) => item.ok).length;
+      const estimated = balances.some((item) => item.estimated);
+      document.getElementById('totalAccounts').textContent = group.count ?? (group.credentials || []).length;
+      document.getElementById('okAccounts').textContent = `${okCount} ok / ${Math.max(0, (group.credentials || []).length - okCount)} fail`;
+      document.getElementById('totalRemaining').textContent = fmt(totalRemaining);
+      document.getElementById('totalLimit').textContent = fmt(totalLimit);
+      document.getElementById('totalUsed').textContent = fmt(totalUsed);
+      document.getElementById('remainingPct').textContent = pct(remainingPct);
+      document.getElementById('remainingBar').style.width = `${Math.max(0, Math.min(100, remainingPct))}%`;
+      if (estimated) {
+        document.getElementById('updatedAt').textContent = tr('estimatedBalance');
       }
     }
 
@@ -1515,6 +1622,159 @@ def _merge_runtime_counts_into_accounts(payload: dict[str, Any], request: Reques
     return payload
 
 
+def _local_account_group_meta(manager: Any) -> dict[str, dict[str, str]]:
+    groups: dict[str, dict[str, str]] = {}
+    for entry in getattr(manager, "_credentials_config", []) or []:
+        if not isinstance(entry, dict):
+            continue
+        path = str(entry.get("path") or "").strip()
+        if not path:
+            continue
+        group_id = str(entry.get("group_id") or "uploaded_2026_07_09").strip() or "uploaded_2026_07_09"
+        title = str(entry.get("group_title") or "第二组：2026-07-09").strip() or "第二组：2026-07-09"
+        title_en = str(entry.get("group_title_en") or "Group 2: 2026-07-09").strip() or "Group 2: 2026-07-09"
+        entry_path = Path(path).expanduser()
+        try:
+            resolved = entry_path.resolve()
+        except Exception:
+            resolved = entry_path
+        keys = {str(resolved).lower(), str(entry_path).replace("\\", "/").lower()}
+        if entry_path.is_dir():
+            try:
+                for file_path in entry_path.iterdir():
+                    if file_path.is_file():
+                        keys.add(str(file_path.resolve()).lower())
+            except Exception:
+                pass
+        for key in keys:
+            groups[key] = {"id": group_id, "title": title, "titleEn": title_en}
+    return groups
+
+
+def _runtime_account_rows(request: Request) -> list[dict[str, Any]]:
+    manager = getattr(request.app.state, "account_manager", None)
+    if not manager:
+        return []
+
+    usage_counts = get_account_usage_counts()
+    monthly_usage_counts = get_account_usage_counts(period="current_month")
+    account_ids = list(getattr(manager, "_accounts", {}).keys())
+    current_index = int(getattr(manager, "_current_account_index", 0) or 0)
+    group_meta = _local_account_group_meta(manager)
+    rows: list[dict[str, Any]] = []
+
+    for index, account_id in enumerate(account_ids, start=1):
+        account = manager._accounts.get(account_id)
+        filename = Path(account_id).name
+        email = manager._account_email(account_id)
+        meta = group_meta.get(str(account_id).lower()) or {
+            "id": "new_uploaded",
+            "title": "第二组：2026-07-09",
+            "titleEn": "Group 2: 2026-07-09",
+        }
+        usage = (
+            usage_counts.get(account_id)
+            or usage_counts.get(filename)
+            or usage_counts.get((email or "").lower())
+            or {}
+        )
+        monthly_usage = (
+            monthly_usage_counts.get(account_id)
+            or monthly_usage_counts.get(filename)
+            or monthly_usage_counts.get((email or "").lower())
+            or {}
+        )
+        stats = getattr(account, "stats", None)
+        monthly_tokens = int(monthly_usage.get("totalTokens") or 0)
+        estimated_used = monthly_tokens / ESTIMATED_TOKENS_PER_CREDIT if ESTIMATED_TOKENS_PER_CREDIT > 0 else 0.0
+        estimated_used = max(0.0, min(LOCAL_ACCOUNT_USAGE_LIMIT, estimated_used))
+        estimated_remaining = max(0.0, LOCAL_ACCOUNT_USAGE_LIMIT - estimated_used)
+        rows.append(
+            {
+                "id": f"local:{index}",
+                "displayId": index,
+                "source": "local",
+                "groupId": meta["id"],
+                "groupTitle": meta["title"],
+                "groupTitleEn": meta["titleEn"],
+                "manageable": False,
+                "accountId": account_id,
+                "shortId": filename,
+                "email": email,
+                "disabled": False,
+                "isCurrent": index - 1 == current_index % max(1, len(account_ids)),
+                "quotaPausedUntil": getattr(account, "quota_exhausted_until", 0.0) if account else 0.0,
+                "successCount": int(usage.get("successCount") or getattr(stats, "successful_requests", 0) or 0),
+                "failureCount": int(usage.get("failureCount") or getattr(stats, "failed_requests", 0) or 0),
+                "refreshFailureCount": 0,
+                "requestCount": int(usage.get("requestCount") or getattr(stats, "total_requests", 0) or 0),
+                "balance": {
+                    "ok": True,
+                    "estimated": True,
+                    "currentUsage": round(estimated_used, 2),
+                    "usageLimit": LOCAL_ACCOUNT_USAGE_LIMIT,
+                    "remaining": round(estimated_remaining, 2),
+                    "usagePercentage": round((estimated_used / LOCAL_ACCOUNT_USAGE_LIMIT * 100.0) if LOCAL_ACCOUNT_USAGE_LIMIT > 0 else 0.0, 1),
+                    "totalTokens": monthly_tokens,
+                    "period": "current_month",
+                },
+            }
+        )
+    return rows
+
+
+def _grouped_accounts_payload(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    legacy_rows = payload.get("credentials") or []
+    for item in legacy_rows:
+        if not isinstance(item, dict):
+            continue
+        item.setdefault("source", "kiro_rs")
+        item.setdefault("groupId", "legacy")
+        item.setdefault("manageable", True)
+        item.setdefault("displayId", item.get("id"))
+
+    new_rows = _runtime_account_rows(request)
+    local_groups: dict[str, dict[str, Any]] = {}
+    for row in new_rows:
+        group_id = str(row.get("groupId") or "new_uploaded")
+        group = local_groups.setdefault(
+            group_id,
+            {
+                "id": group_id,
+                "title": row.get("groupTitle") or "第二组：昨天上传",
+                "titleEn": row.get("groupTitleEn") or "Group 2: Uploaded Yesterday",
+                "active": True,
+                "count": 0,
+                "credentials": [],
+            },
+        )
+        group["credentials"].append(row)
+        group["count"] += 1
+
+    preferred_order = {"uploaded_2026_07_09": 0, "new_uploaded": 0, "uploaded_2026_07_18": 1}
+    grouped_local_rows = sorted(
+        local_groups.values(),
+        key=lambda item: (preferred_order.get(str(item.get("id")), 50), str(item.get("title") or "")),
+    )
+    payload["groups"] = grouped_local_rows + [
+        {
+            "id": "legacy",
+            "title": "第一组：旧账号",
+            "titleEn": "Group 1: Legacy",
+            "active": False,
+            "count": len(legacy_rows),
+            "credentials": legacy_rows,
+        },
+    ]
+    payload["credentials"] = new_rows
+    payload["total"] = len(new_rows)
+    payload["available"] = len([item for item in new_rows if not item.get("disabled")])
+    current = next((item for item in new_rows if item.get("isCurrent")), None)
+    payload["currentId"] = current.get("displayId") if current else None
+    payload["legacyTotal"] = len(legacy_rows)
+    return payload
+
+
 def _test_model_once(base_url: str, model: str, timeout: int) -> dict[str, Any]:
     started = time.time()
     payload = {
@@ -1595,6 +1855,7 @@ def dashboard_accounts(request: Request) -> Response:
         payload = _kiro_get("/api/admin/credentials")
         payload = _merge_usage_counts_into_accounts(payload)
         payload = _merge_runtime_counts_into_accounts(payload, request)
+        payload = _grouped_accounts_payload(payload, request)
         return Response(
             content=json.dumps(payload, ensure_ascii=False),
             media_type="application/json; charset=utf-8",
